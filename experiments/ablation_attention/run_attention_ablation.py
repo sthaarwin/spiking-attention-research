@@ -33,37 +33,50 @@ from utils.visualize import (
 )
 
 
-MODELS = [
+CIFAR10_MODELS = [
     {"name": "Standard_ViT", "attn_type": "standard_vit", "config": os.path.join(REPO_ROOT, "configs/vit_standard.yaml")},
     {"name": "Spikformer_SSA", "attn_type": "ssa", "config": os.path.join(REPO_ROOT, "configs/cifar10_baseline.yaml")},
     {"name": "Linear_Attention", "attn_type": "linear", "config": os.path.join(REPO_ROOT, "configs/cifar10_baseline.yaml")},
     {"name": "Proposed_Method", "attn_type": "proposed", "config": os.path.join(REPO_ROOT, "configs/cifar10_proposed.yaml")},
 ]
 
+CIFAR100_MODELS = [
+    {"name": "Standard_ViT", "attn_type": "standard_vit", "config": os.path.join(REPO_ROOT, "configs/cifar100_standard_vit.yaml")},
+    {"name": "Spikformer_SSA", "attn_type": "ssa", "config": os.path.join(REPO_ROOT, "configs/cifar100_ssa.yaml")},
+    {"name": "Linear_Attention", "attn_type": "linear", "config": os.path.join(REPO_ROOT, "configs/cifar100_linear.yaml")},
+    {"name": "Proposed_Method", "attn_type": "proposed", "config": os.path.join(REPO_ROOT, "configs/cifar100_proposed.yaml")},
+]
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run Attention Mechanism Ablation")
-    parser.add_argument("--epochs", type=int, default=20, help="Epochs per model")
+    parser.add_argument("--dataset", type=str, default="cifar10", choices=["cifar10", "cifar100"], help="Dataset name")
+    parser.add_argument("--epochs", type=int, default=50, help="Epochs per model")
     parser.add_argument("--batch_size", type=int, default=64, help="Batch size")
     parser.add_argument("--synthetic", action="store_true", help="Run fast synthetic smoke test")
-    parser.add_argument("--output_dir", type=str, default="results/ablation_attention")
+    parser.add_argument("--output_dir", type=str, default=None, help="Output directory")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.output_dir is None:
+        args.output_dir = "results/ablation_attention_cifar100" if args.dataset == "cifar100" else "results/ablation_attention"
     os.makedirs(args.output_dir, exist_ok=True)
     meter = EnergyMeter()
+
+    models = CIFAR100_MODELS if args.dataset == "cifar100" else CIFAR10_MODELS
+    num_classes = 100 if args.dataset == "cifar100" else 10
 
     all_histories = {}
     summary_rows = []
     pareto_data = {}
 
     print("=" * 80)
-    print("STARTING ATTENTION MECHANISM ABLATION EXPERIMENT")
+    print(f"STARTING ATTENTION MECHANISM ABLATION EXPERIMENT ({args.dataset.upper()})")
     print("=" * 80)
 
-    for spec in MODELS:
+    for spec in models:
         name = spec["name"]
         attn_type = spec["attn_type"]
         config_path = spec["config"]
@@ -74,6 +87,7 @@ def main():
             os.path.join(REPO_ROOT, "train.py"),
             "--config", config_path,
             "--attn_type", attn_type,
+            "--dataset", args.dataset,
             "--epochs", str(args.epochs),
             "--batch_size", str(args.batch_size),
             "--output_dir", model_out,
@@ -107,7 +121,7 @@ def main():
         if attn_type == "standard_vit":
             # Standard ViT: All dense MACs (no spikes, T=1)
             from models.backbones import StandardVisionTransformer
-            m = StandardVisionTransformer(embed_dim=D, depth=2, num_heads=H)
+            m = StandardVisionTransformer(embed_dim=D, depth=2, num_heads=H, num_classes=num_classes)
             ops = m.count_operations(B=1)
             total_macs = ops["total_macs"]
             total_acs = 0
@@ -152,7 +166,7 @@ def main():
             total_acs = proj_mlp_acs + attn_acs
 
             # Classifier head: receives time-averaged float features → dense MACs
-            classifier_macs = D * 10  # embed_dim * num_classes
+            classifier_macs = D * num_classes  # embed_dim * num_classes
             total_macs += classifier_macs
 
             energy_uj = meter.estimate_energy_pj(sops=total_acs, flops=total_macs) / 1e6
@@ -184,11 +198,19 @@ def main():
         json.dump(summary_rows, f, indent=2)
 
     # Generate Figures
-    fig3_path = os.path.join("results/figures", "figure3_accuracy_comparison.png")
+    fig_dir = os.path.join(args.output_dir, "figures")
+    os.makedirs(fig_dir, exist_ok=True)
+    fig3_path = os.path.join(fig_dir, "figure3_accuracy_comparison.png")
     plot_accuracy_comparison(all_histories, output_path=fig3_path)
 
-    pareto_path = os.path.join("results/figures", "pareto_accuracy_energy.png")
+    pareto_path = os.path.join(fig_dir, "pareto_accuracy_energy.png")
     plot_accuracy_energy_pareto(pareto_data, output_path=pareto_path)
+
+    # Also save to main results/figures with dataset prefix if non-default
+    if args.dataset != "cifar10":
+        os.makedirs("results/figures", exist_ok=True)
+        plot_accuracy_comparison(all_histories, output_path=f"results/figures/figure3_accuracy_{args.dataset}.png")
+        plot_accuracy_energy_pareto(pareto_data, output_path=f"results/figures/pareto_accuracy_energy_{args.dataset}.png")
 
     print("\n" + "=" * 90)
     print("                      ATTENTION ABLATION SUMMARY TABLE")

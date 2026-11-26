@@ -71,7 +71,10 @@ Thumbs.db
 
 .agent_loop/
 kag-push/
+kag-push*/
 kaggle_outputs/
+kaggle_outputs*/
+*_backup/
 *.log
 
 

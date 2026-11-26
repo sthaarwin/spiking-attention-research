@@ -13,7 +13,7 @@ import torch.nn as nn
 import yaml
 
 from models.backbones import SpikingVisionTransformer
-from utils.datasets import get_cifar10_loaders, get_synthetic_loaders
+from utils.datasets import get_cifar10_loaders, get_cifar100_loaders, get_synthetic_loaders
 from utils.reproducibility import set_seed, get_device, save_run_metadata
 from utils.firing_rate import FiringRateTracker
 from utils.complexity import count_parameters
@@ -29,6 +29,14 @@ def parse_args() -> argparse.Namespace:
         choices=["proposed", "ssa", "linear", "vanilla", "standard_vit"],
         help="Attention or model variant",
     )
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default=None,
+        choices=["cifar10", "cifar100", "synthetic"],
+        help="Dataset to train on",
+    )
+    parser.add_argument("--num_classes", type=int, default=None, help="Number of target classes")
     parser.add_argument("--epochs", type=int, default=None, help="Number of training epochs")
     parser.add_argument("--batch_size", type=int, default=None, help="Batch size")
     parser.add_argument("--lr", type=float, default=None, help="Learning rate")
@@ -83,6 +91,13 @@ def load_config(args: argparse.Namespace) -> Dict[str, Any]:
                     config[section].update(yaml_config[section])
 
     # Command-line explicit overrides
+    if args.dataset is not None:
+        config["dataset"]["name"] = args.dataset
+    if args.num_classes is not None:
+        config["model"]["num_classes"] = args.num_classes
+    elif config["dataset"]["name"] == "cifar100" and "num_classes" not in config["model"]:
+        config["model"]["num_classes"] = 100
+
     if args.attn_type is not None:
         config["model"]["attn_type"] = args.attn_type
         if args.attn_type != "proposed" and "adaptive" not in config["model"]:
@@ -180,7 +195,9 @@ def main():
     set_seed(config["training"]["seed"])
     device = get_device(args.device)
 
-    run_name = f"{config['model']['attn_type']}_dim{config['model']['embed_dim']}_seed{config['training']['seed']}"
+    dataset_name = config["dataset"]["name"]
+    dataset_prefix = f"{dataset_name}_" if dataset_name != "cifar10" else ""
+    run_name = f"{dataset_prefix}{config['model']['attn_type']}_dim{config['model']['embed_dim']}_seed{config['training']['seed']}"
     output_dir = args.output_dir or os.path.join("results", run_name)
     checkpoints_dir = os.path.join(output_dir, "checkpoints")
     os.makedirs(checkpoints_dir, exist_ok=True)
@@ -188,12 +205,20 @@ def main():
     save_run_metadata(output_dir, config)
 
     # Dataset setup
-    if config["dataset"]["name"] == "synthetic":
+    if dataset_name == "synthetic":
         train_loader, test_loader = get_synthetic_loaders(
             batch_size=config["dataset"]["batch_size"]
         )
+    elif dataset_name == "cifar100":
+        train_loader, test_loader = get_cifar100_loaders(
+            data_dir=config["dataset"].get("data_dir", "./data"),
+            batch_size=config["dataset"]["batch_size"],
+            num_workers=config["dataset"].get("num_workers", 2),
+            download=True,
+        )
     else:
         train_loader, test_loader, _ = get_cifar10_loaders(
+            data_dir=config["dataset"].get("data_dir", "./data"),
             batch_size=config["dataset"]["batch_size"],
             num_workers=config["dataset"].get("num_workers", 2),
             download=True,
