@@ -57,10 +57,9 @@ class AdaptiveThresholdLIFNode(nn.Module):
     def __init__(
         self,
         tau: float = 2.0,
-        decay_input: bool = False,
         v_reset: float = 0.0,
         initial_alpha: float = 1.0,
-        initial_beta: float = 1.0,
+        initial_beta: float = 0.5,
         surrogate_alpha: float = 2.0,
         adaptive: bool = True,
         reduction_dims: Tuple[int, ...] = (-2,),  # Average across token dimension N by default
@@ -68,7 +67,6 @@ class AdaptiveThresholdLIFNode(nn.Module):
         super().__init__()
         self.tau = tau
         self.decay = 1.0 / tau
-        self.decay_input = decay_input
         self.v_reset = v_reset
         self.adaptive = adaptive
         self.reduction_dims = reduction_dims
@@ -88,16 +86,27 @@ class AdaptiveThresholdLIFNode(nn.Module):
         self.v_membrane: Optional[torch.Tensor] = None
         self.last_spike: Optional[torch.Tensor] = None
 
-        # Instrumentation
-        self.total_spikes: int = 0
+        # Instrumentation (accumulate on-device to avoid blocking .item() syncs in hot loops)
+        self._spike_sum: Optional[torch.Tensor] = None
         self.total_elements: int = 0
 
-    def reset(self) -> None:
-        """Reset internal membrane state and spike buffers between batches."""
+    @property
+    def total_spikes(self) -> int:
+        if self._spike_sum is None:
+            return 0
+        return int(self._spike_sum.item())
+
+    def reset_stats(self) -> None:
+        """Reset firing-rate statistics counters only."""
+        self._spike_sum = None
+        self.total_elements = 0
+
+    def reset(self, reset_stats: bool = True) -> None:
+        """Reset internal membrane state between batches (and optionally firing stats)."""
         self.v_membrane = None
         self.last_spike = None
-        self.total_spikes = 0
-        self.total_elements = 0
+        if reset_stats:
+            self.reset_stats()
 
     def compute_dynamic_threshold(self, u: torch.Tensor) -> torch.Tensor:
         """
@@ -106,11 +115,11 @@ class AdaptiveThresholdLIFNode(nn.Module):
         Keeps dimension matched via keepdim=True over reduction_dims.
         """
         if not self.adaptive:
-            return self.beta
+            return F.relu(self.beta) + 1e-4
 
         # Local activation statistics
         mean_u = u.mean(dim=self.reduction_dims, keepdim=True)
-        # Ensure dynamic threshold remains strictly positive with softplus or smooth clamping
+        # Ensure dynamic threshold remains strictly positive
         theta_d = self.alpha * mean_u + self.beta
         return F.relu(theta_d) + 1e-4
 
@@ -139,9 +148,13 @@ class AdaptiveThresholdLIFNode(nn.Module):
         self.v_membrane = u
         self.last_spike = spike
 
-        # Track firing statistics
+        # Track firing statistics on-device (no blocking .item() sync per timestep)
         with torch.no_grad():
-            self.total_spikes += int(spike.sum().item())
+            batch_spikes = spike.sum()
+            if self._spike_sum is None or self._spike_sum.device != batch_spikes.device:
+                self._spike_sum = batch_spikes
+            else:
+                self._spike_sum = self._spike_sum + batch_spikes
             self.total_elements += spike.numel()
 
         return spike, u

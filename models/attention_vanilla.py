@@ -44,7 +44,7 @@ class VanillaSoftmaxAttention(nn.Module):
         self.out_proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def reset(self) -> None:
+    def reset(self, reset_stats: bool = True) -> None:
         """Stateless compatibility method."""
         pass
 

@@ -85,7 +85,7 @@ class TestSpikingAttention(unittest.TestCase):
         self.assertIsNotNone(attn.v_proj.weight.grad)
 
         # Operation counts
-        ops = attn.count_attention_ops(self.T, self.B, self.N)
+        ops = attn.count_operations(self.T, self.B, self.N)
         self.assertIn("attention_macs", ops)
         self.assertGreater(ops["attention_macs"], 0)
 

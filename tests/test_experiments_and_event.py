@@ -12,6 +12,7 @@ from models.backbones import StandardVisionTransformer
 from utils.datasets import get_event_loaders
 from utils.visualize import (
     plot_accuracy_comparison,
+    plot_loss_comparison,
     plot_firing_rate_distribution,
     plot_complexity_scaling,
     plot_operation_breakdown,
@@ -66,6 +67,15 @@ class TestExperimentsAndEvent(unittest.TestCase):
             p1 = os.path.join(tmpdir, "fig3.png")
             plot_accuracy_comparison(history_mock, output_path=p1)
             self.assertTrue(os.path.exists(p1) and os.path.getsize(p1) > 0)
+
+            # 1b. Loss comparison
+            loss_mock = {
+                "Standard_ViT": [{"epoch": 1, "train_loss": 1.2, "val_loss": 1.4}],
+                "Proposed": [{"epoch": 1, "train_loss": 1.5, "val_loss": 1.6}],
+            }
+            p1b = os.path.join(tmpdir, "loss.png")
+            plot_loss_comparison(loss_mock, output_path=p1b)
+            self.assertTrue(os.path.exists(p1b) and os.path.getsize(p1b) > 0)
 
             # 2. Firing rates
             rates_mock = {"block1": 0.25, "block2": 0.35}

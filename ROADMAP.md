@@ -113,7 +113,7 @@ spiking-attention-research/
 ├── configs/
 │   ├── cifar10_baseline.yaml
 │   ├── cifar10_proposed.yaml
-│   ├── cifar100.yaml
+│   ├── cifar100_proposed.yaml
 │   └── event.yaml
 │
 ├── models/

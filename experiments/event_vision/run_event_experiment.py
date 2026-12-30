@@ -53,7 +53,7 @@ def train_eval_event_model(attn_type: str, T: int, epochs: int, batch_size: int,
         model.train()
         for images, targets in train_loader:
             images, targets = images.to(device), targets.to(device)
-            model.reset()
+            model.reset(reset_stats=False)
             optimizer.zero_grad()
             logits = model(images)
             loss = criterion(logits, targets)
@@ -62,11 +62,12 @@ def train_eval_event_model(attn_type: str, T: int, epochs: int, batch_size: int,
 
         # Eval
         model.eval()
+        model.reset(reset_stats=True)
         correct, total = 0, 0
         with torch.no_grad():
             for images, targets in test_loader:
                 images, targets = images.to(device), targets.to(device)
-                model.reset()
+                model.reset(reset_stats=False)
                 logits = model(images)
                 preds = logits.argmax(dim=-1)
                 correct += (preds == targets).sum().item()

@@ -10,7 +10,8 @@ model:
   tau: 2.0
   adaptive: true
   initial_alpha: 1.0
-  initial_beta: 1.0
+  initial_beta: 0.5
+  use_conv_stem: true
   mlp_ratio: 4.0
 
 dataset:
@@ -22,8 +23,5 @@ dataset:
 training:
   epochs: 20
   lr: 0.001
-  weight_decay: 0.01
-  optimizer: "adamw"
-  scheduler: "cosine"
+  weight_decay: 0.0001
   seed: 42
-  deterministic: true

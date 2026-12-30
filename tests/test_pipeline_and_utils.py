@@ -117,6 +117,77 @@ class TestPipelineAndUtils(unittest.TestCase):
             self.assertFalse(torch.isnan(loss))
             self.assertGreater(loss.item(), 0.0)
 
+    def test_audit_regressions(self):
+        """Covers audit fixes: CLI adaptive default, non-negative fixed threshold,
+        multi-batch firing-rate tracking, ViT mlp_ratio ops, unified energy,
+        and missing checkpoint error."""
+        import sys
+        from unittest.mock import patch
+        from models.neurons import AdaptiveThresholdLIFNode
+        from models.backbones import StandardVisionTransformer
+        from utils.energy_meter import EnergyMeter
+        import train
+        import evaluate
+
+        # 1. CLI --attn_type ssa must default adaptive=False (proposed=True)
+        with patch.object(sys, "argv", ["train.py", "--attn_type", "ssa"]):
+            self.assertFalse(train.load_config(train.parse_args())["model"]["adaptive"])
+        with patch.object(sys, "argv", ["train.py", "--attn_type", "proposed"]):
+            self.assertTrue(train.load_config(train.parse_args())["model"]["adaptive"])
+
+        # 2. Fixed-threshold LIF clamps negative beta to positive
+        node = AdaptiveThresholdLIFNode(adaptive=False, initial_beta=-2.0)
+        u = torch.zeros(2, 4, 8)
+        self.assertGreater(node.compute_dynamic_threshold(u).item(), 0.0)
+
+        # 3. Multi-batch firing-rate accumulation survives reset(reset_stats=False)
+        model = SpikingVisionTransformer(
+            img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, T=2, attn_type="proposed"
+        )
+        model.reset(reset_stats=True)
+        x = torch.randn(2, 3, 32, 32)
+        model.reset(reset_stats=False)
+        _ = model(x)
+        first_total = model.patch_lif.total_elements
+        model.reset(reset_stats=False)
+        _ = model(x)
+        self.assertEqual(model.patch_lif.total_elements, first_total * 2)
+
+        # 4. Event 5D input [B, T, C, H, W] works cleanly
+        x_ev = torch.randn(2, 2, 3, 32, 32)
+        model.reset(reset_stats=False)
+        self.assertEqual(model(x_ev).shape, (2, 10))
+
+        # 5. StandardVisionTransformer.count_operations honors mlp_ratio
+        vit_2 = StandardVisionTransformer(img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, mlp_ratio=2.0)
+        vit_4 = StandardVisionTransformer(img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, mlp_ratio=4.0)
+        self.assertLess(vit_2.count_operations(B=1)["total_macs"], vit_4.count_operations(B=1)["total_macs"])
+        meter = EnergyMeter()
+        self.assertEqual(
+            vit_2.count_operations(B=1)["total_macs"],
+            meter.estimate_model_energy(
+                attn_type="standard_vit", img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, mlp_ratio=2.0, T=1
+            )["total_macs"],
+        )
+
+        # 5b. 2-layer conv stem matches between ViT, EnergyMeter, and SNN forward
+        vit_stem = StandardVisionTransformer(img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, use_conv_stem=True)
+        self.assertEqual(
+            vit_stem.count_operations(B=1)["total_macs"],
+            meter.estimate_model_energy(
+                attn_type="standard_vit", img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, T=1, use_conv_stem=True
+            )["total_macs"],
+        )
+        snn_stem = SpikingVisionTransformer(img_size=32, patch_size=4, embed_dim=32, depth=1, num_heads=2, T=2, use_conv_stem=True)
+        snn_stem.reset(reset_stats=True)
+        self.assertEqual(snn_stem(x).shape, (2, 10))
+        self.assertEqual(snn_stem(torch.randn(2, 2, 3, 32, 32)).shape, (2, 10))
+
+        # 6. evaluate.py raises FileNotFoundError on missing checkpoint
+        with patch.object(sys, "argv", ["evaluate.py", "--checkpoint", "/tmp/does_not_exist_12345.pt", "--synthetic"]):
+            with self.assertRaises(FileNotFoundError):
+                evaluate.main()
+
 
 if __name__ == "__main__":
     unittest.main()

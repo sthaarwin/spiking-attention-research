@@ -60,11 +60,13 @@ def get_cifar10_loaders(
     if val_split > 0.0:
         val_size = int(len(full_train_set) * val_split)
         train_size = len(full_train_set) - val_size
-        train_set, val_set = random_split(
-            full_train_set,
-            [train_size, val_size],
-            generator=torch.Generator().manual_seed(42),
+        gen = torch.Generator().manual_seed(42)
+        train_indices, val_indices = random_split(range(len(full_train_set)), [train_size, val_size], generator=gen)
+        clean_train_set = torchvision.datasets.CIFAR10(
+            root=data_dir, train=True, download=False, transform=test_transform
         )
+        train_set = torch.utils.data.Subset(full_train_set, train_indices.indices)
+        val_set = torch.utils.data.Subset(clean_train_set, val_indices.indices)
         val_loader = DataLoader(
             val_set, batch_size=batch_size, shuffle=False, num_workers=num_workers
         )
@@ -178,14 +180,15 @@ def get_event_loaders(
             DataLoader(test_set, batch_size=batch_size, shuffle=False),
         )
 
-    # If local CIFAR10-DVS directory exists, load via torchvision or spikingjelly
-    try:
-        from spikingjelly.datasets.cifar10_dvs import CIFAR10DVS
-        train_set = CIFAR10DVS(root=data_dir, data_type="frame", frames_number=T, split_by="number")
-        test_set = train_set
-        train_loader = DataLoader(train_set, batch_size=batch_size, shuffle=True, num_workers=num_workers)
-        test_loader = DataLoader(test_set, batch_size=batch_size, shuffle=False, num_workers=num_workers)
-        return train_loader, test_loader
-    except Exception:
-        return get_event_loaders(synthetic=True, batch_size=batch_size, T=T, img_size=img_size)
+    # Load real CIFAR10-DVS dataset with a clean train/test split (no silent fallback)
+    from spikingjelly.datasets.cifar10_dvs import CIFAR10DVS
+    full_set = CIFAR10DVS(root=data_dir, data_type="frame", frames_number=T, split_by="number")
+    test_size = max(1, int(len(full_set) * 0.2))
+    train_size = len(full_set) - test_size
+    train_set, test_set = random_split(
+        full_set, [train_size, test_size], generator=torch.Generator().manual_seed(42)
+    )
+    train_loader = DataLoader(train_set, batch_size=batch_size, shuffle=True, num_workers=num_workers)
+    test_loader = DataLoader(test_set, batch_size=batch_size, shuffle=False, num_workers=num_workers)
+    return train_loader, test_loader
 

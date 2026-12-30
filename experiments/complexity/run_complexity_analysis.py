@@ -54,7 +54,7 @@ def main():
 
     # Plot Figure 6
     fig6_path = os.path.join("results/figures", "figure6_operation_breakdown.png")
-    plot_operation_breakdown(comparison_400, output_path=fig6_path)
+    plot_operation_breakdown(comparison_400, output_path=fig6_path, token_count=400)
 
     print("\n" + "=" * 80)
     print("             COMPLEXITY ANALYSIS COMPLETE")

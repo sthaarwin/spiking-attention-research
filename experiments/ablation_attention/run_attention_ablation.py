@@ -19,16 +19,14 @@ import json
 import os
 import subprocess
 import sys
-import torch
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 sys.path.insert(0, REPO_ROOT)
 
-from utils.complexity import count_parameters
 from utils.energy_meter import EnergyMeter
 from utils.visualize import (
     plot_accuracy_comparison,
-    plot_operation_breakdown,
+    plot_loss_comparison,
     plot_accuracy_energy_pareto,
 )
 
@@ -98,78 +96,41 @@ def main():
         print(f"\n>>> Running training for {name} ({attn_type})...")
         subprocess.run(cmd, cwd=REPO_ROOT, check=True)
 
-        # Load metrics
+        # Load metrics and saved run config (never hardcode model dimensions)
         metrics_file = os.path.join(model_out, "train_metrics.json")
         with open(metrics_file, "r") as f:
             data = json.load(f)
 
+        meta_file = os.path.join(model_out, "run_metadata.json")
+        with open(meta_file, "r") as f:
+            model_cfg = json.load(f)["config"]["model"]
+
         best_acc = data["best_val_acc"]
         all_histories[name] = data["history"]
 
-        # Calculate theoretical costs using proper neuromorphic energy accounting
-        # N=64 patches (CIFAR-10, 4x4 patches on 32x32 image)
-        N = (32 // 4) ** 2
-        D = 64
-        H = 4
-        T = 1 if attn_type == "standard_vit" else 4
-
-        # Read measured firing rate from training metrics (for spike-driven accounting)
         firing_rate = 0.0
         if "firing_stats" in data["history"][-1]:
-            firing_rate = data["history"][-1]["firing_stats"].get("mean_firing_rate", 0.18)
+            firing_rate = data["history"][-1]["firing_stats"].get("mean_firing_rate", 0.0)
 
-        if attn_type == "standard_vit":
-            # Standard ViT: All dense MACs (no spikes, T=1)
-            from models.backbones import StandardVisionTransformer
-            m = StandardVisionTransformer(embed_dim=D, depth=2, num_heads=H, num_classes=num_classes)
-            ops = m.count_operations(B=1)
-            total_macs = ops["total_macs"]
-            total_acs = 0
-            energy_uj = meter.estimate_energy_pj(sops=0, flops=total_macs) / 1e6
-        else:
-            # ---- Neuromorphic Spike-Driven Energy Accounting ----
-            # Layer 1: Patch embedding (Conv2d on continuous RGB pixels) → dense MACs
-            patch_macs = N * (4 * 4 * 3 * D)  # kernel_size^2 * in_channels * embed_dim
-
-            # Subsequent layers receive binary spikes from LIF neurons.
-            # Weight lookups on active spikes are pure additions (ACs), not MACs.
-            # Active ACs = firing_rate × total_synaptic_connections × T
-
-            # Projection layers per block: Q,K,V projections (3*D*D) + Out projection (D*D) = 4*D*D
-            # MLP per block: fc1 (D * 4D) + fc2 (4D * D) = 2 * D * 4D = 8*D*D
-            # Total per block: 4*D*D + 8*D*D = 12*D*D
-            ops_per_block = N * 12 * D * D
-            total_proj_mlp_ops = T * 2 * ops_per_block  # 2 blocks, T timesteps
-
-            # Active spike-driven ACs for projections + MLP
-            proj_mlp_acs = int(total_proj_mlp_ops * firing_rate)
-
-            # Attention-specific operations
-            if attn_type == "proposed":
-                # Proposed TGSA: Zero MACs in attention interaction
-                # S_K^T @ S_V + S_Q @ KV = 2 * N * d_h^2 ACs per head
-                attn_acs = T * H * (2 * N * ((D // H) ** 2)) * 2  # 2 blocks
-                attn_macs = 0
-            elif attn_type == "ssa":
-                # Spikformer SSA: S_Q @ S_K^T is additive (ACs), but Attn @ S_V
-                # involves the scaled float attention map → partial MACs
-                attn_acs_per_block = T * H * (N * N * (D // H))
-                attn_macs_per_block = T * H * (N * N * (D // H))
-                attn_acs = int(attn_acs_per_block * firing_rate) * 2  # 2 blocks
-                attn_macs = attn_macs_per_block * 2  # 2 blocks (float attn map)
-            else:
-                # Linear SNN control: K^T V + Q(KV) are dense float matmuls (no spiking)
-                attn_macs = T * H * (2 * N * ((D // H) ** 2)) * 2  # 2 blocks
-                attn_acs = 0
-
-            total_macs = patch_macs + attn_macs
-            total_acs = proj_mlp_acs + attn_acs
-
-            # Classifier head: receives time-averaged float features → dense MACs
-            classifier_macs = D * num_classes  # embed_dim * num_classes
-            total_macs += classifier_macs
-
-            energy_uj = meter.estimate_energy_pj(sops=total_acs, flops=total_macs) / 1e6
+        t_eff = 1 if attn_type == "standard_vit" else model_cfg.get("T", 4)
+        energy_info = meter.estimate_model_energy(
+            attn_type=attn_type,
+            img_size=model_cfg.get("img_size", 32),
+            patch_size=model_cfg.get("patch_size", 4),
+            in_channels=model_cfg.get("in_channels", 3),
+            num_classes=model_cfg.get("num_classes", num_classes),
+            embed_dim=model_cfg.get("embed_dim", 64),
+            depth=model_cfg.get("depth", 2),
+            num_heads=model_cfg.get("num_heads", 4),
+            mlp_ratio=model_cfg.get("mlp_ratio", 4.0),
+            T=t_eff,
+            B=1,
+            firing_rate=firing_rate,
+            use_conv_stem=model_cfg.get("use_conv_stem", False),
+        )
+        total_macs = energy_info["total_macs"]
+        total_acs = energy_info["total_acs"]
+        energy_uj = energy_info["energy_uj"]
 
         summary_rows.append({
             "Model": name,
@@ -203,14 +164,23 @@ def main():
     fig3_path = os.path.join(fig_dir, "figure3_accuracy_comparison.png")
     plot_accuracy_comparison(all_histories, output_path=fig3_path)
 
+    loss_path = os.path.join(fig_dir, "loss_comparison.png")
+    plot_loss_comparison(all_histories, output_path=loss_path)
+
+    dataset_label = args.dataset.upper().replace("CIFAR", "CIFAR-")
     pareto_path = os.path.join(fig_dir, "pareto_accuracy_energy.png")
-    plot_accuracy_energy_pareto(pareto_data, output_path=pareto_path)
+    plot_accuracy_energy_pareto(pareto_data, output_path=pareto_path, dataset_name=dataset_label)
 
     # Also save to main results/figures with dataset prefix if non-default
     if args.dataset != "cifar10":
         os.makedirs("results/figures", exist_ok=True)
         plot_accuracy_comparison(all_histories, output_path=f"results/figures/figure3_accuracy_{args.dataset}.png")
-        plot_accuracy_energy_pareto(pareto_data, output_path=f"results/figures/pareto_accuracy_energy_{args.dataset}.png")
+        plot_loss_comparison(all_histories, output_path=f"results/figures/loss_comparison_{args.dataset}.png")
+        plot_accuracy_energy_pareto(
+            pareto_data,
+            output_path=f"results/figures/pareto_accuracy_energy_{args.dataset}.png",
+            dataset_name=dataset_label,
+        )
 
     print("\n" + "=" * 90)
     print("                      ATTENTION ABLATION SUMMARY TABLE")
@@ -221,7 +191,7 @@ def main():
         print(f"{r['Model']:<20} | {r['Type']:<14} | {r['Top-1 Acc (%)']:<9.2f}% | {r['Total MACs']:<12,d} | {r['Total ACs']:<10,d} | {r['Energy (uJ/sample)']:<12.2f}")
     print("=" * 90)
     print(f"Results saved to {args.output_dir}")
-    print(f"Plots generated: {fig3_path}, {pareto_path}")
+    print(f"Plots generated: {fig3_path}, {loss_path}, {pareto_path}")
 
 
 if __name__ == "__main__":

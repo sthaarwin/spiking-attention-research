@@ -38,13 +38,6 @@ COLORS = {
     "tgsa": "#d62728",
 }
 
-MARKERS = {
-    "standard_vit": "^",
-    "ssa": "s",
-    "linear": "D",
-    "proposed": "o",
-}
-
 
 def get_model_color(name: str) -> str:
     """Robust color resolver supporting exact keys and substring matching."""
@@ -138,6 +131,67 @@ def plot_accuracy_comparison(
     return output_path
 
 
+def plot_loss_comparison(
+    histories: Dict[str, List[Dict[str, Any]]],
+    output_path: str = "results/figures/loss_comparison.png",
+) -> str:
+    """
+    Training and Validation Loss trajectories over epochs across all model variants,
+    matching the colors, markers, and layout of Figure 3 accuracy curves.
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.5))
+
+    for model_name, records in histories.items():
+        epochs = [r["epoch"] for r in records]
+        train_loss = [r["train_loss"] for r in records]
+        val_loss = [r["val_loss"] for r in records]
+        color = get_model_color(model_name)
+        marker = get_model_marker(model_name)
+        markevery = max(1, len(epochs) // 10)
+        clean_name = model_name.replace("_", " ")
+
+        ax1.plot(
+            epochs,
+            train_loss,
+            label=clean_name,
+            color=color,
+            linestyle="--",
+            marker=marker,
+            markevery=markevery,
+            markersize=5,
+            alpha=0.85,
+        )
+        ax2.plot(
+            epochs,
+            val_loss,
+            label=f"{clean_name} (min: {min(val_loss):.3f})",
+            color=color,
+            linestyle="-",
+            marker=marker,
+            markevery=markevery,
+            markersize=6,
+            linewidth=2.2,
+        )
+
+    ax1.set_title("Training Loss Trajectory")
+    ax1.set_xlabel("Epoch")
+    ax1.set_ylabel("Cross-Entropy Loss")
+    ax1.grid(True, linestyle="--", alpha=0.4)
+    ax1.legend(loc="upper right", framealpha=0.9)
+
+    ax2.set_title("Validation Loss Trajectory")
+    ax2.set_xlabel("Epoch")
+    ax2.set_ylabel("Cross-Entropy Loss")
+    ax2.grid(True, linestyle="--", alpha=0.4)
+    ax2.legend(loc="upper right", framealpha=0.9)
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=300)
+    plt.close()
+    return output_path
+
+
 def plot_firing_rate_distribution(
     layer_rates: Dict[str, float],
     output_path: str = "results/figures/figure4_firing_rates.png",
@@ -206,6 +260,7 @@ def plot_complexity_scaling(
 def plot_operation_breakdown(
     token_comparison: Dict[str, Dict[str, float]],
     output_path: str = "results/figures/figure6_operation_breakdown.png",
+    token_count: int = 400,
 ) -> str:
     """Figure 6: Bar chart breakdown of MACs vs ACs and Energy savings."""
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -222,7 +277,7 @@ def plot_operation_breakdown(
     ax.bar(x + width/2, acs, width, label="ACs ($10^6$, Spike Additions)", color="#2ca02c", edgecolor="black")
 
     ax.set_ylabel("Million Operations ($10^6$)")
-    ax.set_title("Computational Operation Split at $N=400$ Tokens")
+    ax.set_title(f"Computational Operation Split at $N={token_count}$ Tokens")
     ax.set_xticks(x)
     ax.set_xticklabels([m.capitalize() for m in methods])
     ax.legend()
@@ -237,6 +292,7 @@ def plot_operation_breakdown(
 def plot_accuracy_energy_pareto(
     model_results: Dict[str, Dict[str, float]],
     output_path: str = "results/figures/pareto_accuracy_energy.png",
+    dataset_name: str = "CIFAR-10",
 ) -> str:
     """
     Accuracy vs. Theoretical Energy Cost Pareto Frontier Tradeoff plot:
@@ -262,7 +318,7 @@ def plot_accuracy_energy_pareto(
 
     ax.set_xlabel(r"Theoretical Energy Consumption per Sample ($\mu$J) [Lower is Better]")
     ax.set_ylabel("Top-1 Classification Accuracy (%) [Higher is Better]")
-    ax.set_title("Accuracy vs. Computational Energy Tradeoff (CIFAR-10)")
+    ax.set_title(f"Accuracy vs. Computational Energy Tradeoff ({dataset_name})")
     ax.grid(True, linestyle="--")
 
     plt.tight_layout()

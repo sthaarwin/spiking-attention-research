@@ -32,7 +32,7 @@ class SpikingSelfAttention(nn.Module):
         tau: float = 2.0,
         adaptive: bool = False,
         initial_alpha: float = 1.0,
-        initial_beta: float = 1.0,
+        initial_beta: float = 0.5,
     ):
         super().__init__()
         assert dim % num_heads == 0, f"dim {dim} must be divisible by num_heads {num_heads}"
@@ -49,9 +49,9 @@ class SpikingSelfAttention(nn.Module):
         self.v_proj = nn.Linear(dim, dim, bias=qkv_bias)
 
         # Spiking neurons for intermediate representations
-        self.q_lif = AdaptiveThresholdLIFNode(tau=tau, adaptive=False, initial_beta=1.0)
-        self.k_lif = AdaptiveThresholdLIFNode(tau=tau, adaptive=False, initial_beta=1.0)
-        self.v_lif = AdaptiveThresholdLIFNode(tau=tau, adaptive=False, initial_beta=1.0)
+        self.q_lif = AdaptiveThresholdLIFNode(tau=tau, adaptive=False, initial_beta=0.5)
+        self.k_lif = AdaptiveThresholdLIFNode(tau=tau, adaptive=False, initial_beta=0.5)
+        self.v_lif = AdaptiveThresholdLIFNode(tau=tau, adaptive=False, initial_beta=0.5)
         self.attn_lif = AdaptiveThresholdLIFNode(
             tau=tau,
             adaptive=adaptive,
@@ -64,12 +64,12 @@ class SpikingSelfAttention(nn.Module):
         self.out_proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def reset(self) -> None:
+    def reset(self, reset_stats: bool = True) -> None:
         """Reset internal membrane states of all spiking neurons."""
-        self.q_lif.reset()
-        self.k_lif.reset()
-        self.v_lif.reset()
-        self.attn_lif.reset()
+        self.q_lif.reset(reset_stats=reset_stats)
+        self.k_lif.reset(reset_stats=reset_stats)
+        self.v_lif.reset(reset_stats=reset_stats)
+        self.attn_lif.reset(reset_stats=reset_stats)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """

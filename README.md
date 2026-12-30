@@ -42,7 +42,7 @@ spiking-attention-research/
 │   ├── vit_standard.yaml        # Conventional ANN Vision Transformer baseline
 │   ├── cifar10_baseline.yaml    # Spikformer SSA baseline
 │   ├── cifar10_proposed.yaml    # Proposed threshold-gated spiking attention
-│   ├── cifar100.yaml            # CIFAR-100 generalization benchmark
+│   ├── cifar100_proposed.yaml   # CIFAR-100 generalization benchmark (plus ssa/linear/vit configs)
 │   ├── event.yaml               # Neuromorphic 2-channel event vision benchmark
 │   ├── ablation_linear_fixed.yaml # Factorial Variant B (Linear + Fixed Threshold)
 │   └── ablation_ssa_adaptive.yaml # Factorial Variant C (SSA + Adaptive Threshold)

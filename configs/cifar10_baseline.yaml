@@ -9,6 +9,8 @@ model:
   patch_size: 4
   tau: 2.0
   adaptive: false
+  initial_beta: 0.5
+  use_conv_stem: true
   mlp_ratio: 4.0
 
 dataset:
@@ -18,12 +20,9 @@ dataset:
   num_workers: 2
 
 training:
-  epochs: 50
+  epochs: 100
   lr: 0.001
-  weight_decay: 0.01
+  weight_decay: 0.0001
   warmup_epochs: 5
-  label_smoothing: 0.1
-  optimizer: "adamw"
-  scheduler: "cosine"
+  label_smoothing: 0.0
   seed: 42
-  deterministic: true

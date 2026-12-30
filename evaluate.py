@@ -12,10 +12,9 @@ import torch
 import torch.nn as nn
 
 from models.backbones import SpikingVisionTransformer
-from utils.datasets import get_cifar10_loaders, get_synthetic_loaders
+from utils.datasets import get_cifar10_loaders, get_cifar100_loaders, get_synthetic_loaders
 from utils.reproducibility import get_device, set_seed
 from utils.firing_rate import FiringRateTracker
-from utils.energy_meter import EnergyMeter
 from utils.entropy_tracker import EntropyTracker
 
 
@@ -42,21 +41,20 @@ def evaluate_metrics(
     device: torch.device,
 ) -> Dict[str, Any]:
     model.eval()
+    model.reset(reset_stats=True)
     correct_top1 = 0
     correct_top5 = 0
     total = 0
 
     firing_tracker = FiringRateTracker(model)
     entropy_tracker = EntropyTracker()
-    energy_meter = EnergyMeter()
 
     all_entropies = []
-    total_sops = 0
 
     with torch.no_grad():
         for images, targets in test_loader:
             images, targets = images.to(device), targets.to(device)
-            model.reset()
+            model.reset(reset_stats=False)
 
             logits = model(images)
 
@@ -107,10 +105,17 @@ def main():
         "adaptive": True if args.attn_type == "proposed" else False,
     }
 
-    if args.checkpoint and os.path.exists(args.checkpoint):
-        checkpoint = torch.load(args.checkpoint, map_location=device)
-        if "config" in checkpoint and "model" in checkpoint["config"]:
-            config = checkpoint["config"]["model"]
+    dataset_name = "cifar10"
+    checkpoint = None
+    if args.checkpoint:
+        if not os.path.exists(args.checkpoint):
+            raise FileNotFoundError(f"Checkpoint not found: {args.checkpoint}")
+        checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=True)
+        if "config" in checkpoint:
+            if "model" in checkpoint["config"]:
+                config = checkpoint["config"]["model"]
+            if "dataset" in checkpoint["config"] and "name" in checkpoint["config"]["dataset"]:
+                dataset_name = checkpoint["config"]["dataset"]["name"]
         print(f"Loaded checkpoint: {args.checkpoint}")
 
     attn_type = config.get("attn_type", "proposed")
@@ -124,12 +129,17 @@ def main():
     else:
         model = SpikingVisionTransformer(**config).to(device)
 
-    if args.checkpoint and os.path.exists(args.checkpoint):
+    if checkpoint is not None:
         model.load_state_dict(checkpoint["model_state_dict"])
         print("Restored model weights from checkpoint.")
 
     if args.synthetic:
-        _, test_loader = get_synthetic_loaders(batch_size=args.batch_size)
+        _, test_loader = get_synthetic_loaders(
+            batch_size=args.batch_size,
+            num_classes=config.get("num_classes", 10),
+        )
+    elif dataset_name == "cifar100":
+        _, test_loader = get_cifar100_loaders(batch_size=args.batch_size, download=True)
     else:
         _, test_loader, _ = get_cifar10_loaders(batch_size=args.batch_size, download=True)
 

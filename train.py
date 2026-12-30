@@ -64,8 +64,9 @@ def load_config(args: argparse.Namespace) -> Dict[str, Any]:
             "img_size": 32,
             "patch_size": 4,
             "tau": 2.0,
-            "adaptive": True,
+            "adaptive": None,
             "initial_beta": 0.5,
+            "use_conv_stem": True,
             "mlp_ratio": 4.0,
         },
         "dataset": {
@@ -74,11 +75,11 @@ def load_config(args: argparse.Namespace) -> Dict[str, Any]:
             "num_workers": 2,
         },
         "training": {
-            "epochs": 50,
+            "epochs": 100,
             "lr": 1e-3,
-            "weight_decay": 1e-2,
+            "weight_decay": 1e-4,
             "warmup_epochs": 5,
-            "label_smoothing": 0.1,
+            "label_smoothing": 0.0,
             "seed": 42,
         },
     }
@@ -100,8 +101,8 @@ def load_config(args: argparse.Namespace) -> Dict[str, Any]:
 
     if args.attn_type is not None:
         config["model"]["attn_type"] = args.attn_type
-        if args.attn_type != "proposed" and "adaptive" not in config["model"]:
-            config["model"]["adaptive"] = False
+    if config["model"]["adaptive"] is None:
+        config["model"]["adaptive"] = config["model"]["attn_type"] == "proposed"
     if args.embed_dim is not None:
         config["model"]["embed_dim"] = args.embed_dim
     if args.depth is not None:
@@ -142,7 +143,7 @@ def train_one_epoch(
         images, targets = images.to(device), targets.to(device)
 
         # Crucial for SNNs: reset membrane potentials between independent batches
-        model.reset()
+        model.reset(reset_stats=False)
 
         optimizer.zero_grad()
         logits = model(images)
@@ -167,6 +168,7 @@ def evaluate(
     device: torch.device,
 ) -> Tuple[float, float]:
     model.eval()
+    model.reset(reset_stats=True)
     total_loss = 0.0
     correct = 0
     total = 0
@@ -174,7 +176,7 @@ def evaluate(
     with torch.no_grad():
         for images, targets in test_loader:
             images, targets = images.to(device), targets.to(device)
-            model.reset()
+            model.reset(reset_stats=False)
             logits = model(images)
             loss = criterion(logits, targets)
 
@@ -242,13 +244,14 @@ def main():
 
     label_smoothing = config["training"].get("label_smoothing", 0.0)
     criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+    val_criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=config["training"]["lr"],
         weight_decay=config["training"]["weight_decay"],
     )
     epochs = config["training"]["epochs"]
-    warmup_epochs = config["training"].get("warmup_epochs", 0)
+    warmup_epochs = min(config["training"].get("warmup_epochs", 0), max(0, epochs - 1))
 
     # Build scheduler: optional linear warmup + cosine decay with min LR floor
     if warmup_epochs > 0:
@@ -265,23 +268,25 @@ def main():
         )
     else:
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=epochs, eta_min=1e-5
+            optimizer, T_max=max(1, epochs), eta_min=1e-5
         )
 
     tracker = FiringRateTracker(model)
 
     history = []
-    best_val_acc = 0.0
+    best_val_acc = -1.0
 
-    # Ensure central checkpoints directory exists for long-term persistence
-    central_ckpt_dir = os.path.join("checkpoints", run_name)
-    os.makedirs(central_ckpt_dir, exist_ok=True)
+    # Mirror standalone runs to checkpoints/<run_name>, but never collide across
+    # separate experiments that pass an explicit --output_dir.
+    central_ckpt_dir = None if args.output_dir else os.path.join("checkpoints", run_name)
+    if central_ckpt_dir:
+        os.makedirs(central_ckpt_dir, exist_ok=True)
 
     start_time = time.time()
     for epoch in range(1, epochs + 1):
         t0 = time.time()
         train_loss, train_acc = train_one_epoch(model, train_loader, criterion, optimizer, device)
-        val_loss, val_acc = evaluate(model, test_loader, criterion, device)
+        val_loss, val_acc = evaluate(model, test_loader, val_criterion, device)
         scheduler.step()
 
         epoch_duration = time.time() - t0
@@ -317,15 +322,19 @@ def main():
         # Save latest checkpoint
         latest_path = os.path.join(checkpoints_dir, "latest.pt")
         torch.save(checkpoint_state, latest_path)
-        torch.save(checkpoint_state, os.path.join(central_ckpt_dir, "latest.pt"))
+        if central_ckpt_dir:
+            torch.save(checkpoint_state, os.path.join(central_ckpt_dir, "latest.pt"))
 
         # Save best checkpoint
-        if val_acc >= best_val_acc:
+        if val_acc > best_val_acc:
             best_val_acc = val_acc
             best_path = os.path.join(checkpoints_dir, "best.pt")
             torch.save(checkpoint_state, best_path)
-            torch.save(checkpoint_state, os.path.join(central_ckpt_dir, "best.pt"))
-            print(f"--> Saved new best checkpoint (Val Acc: {val_acc*100:.2f}%) to {best_path} and {central_ckpt_dir}/best.pt")
+            if central_ckpt_dir:
+                torch.save(checkpoint_state, os.path.join(central_ckpt_dir, "best.pt"))
+                print(f"--> Saved new best checkpoint (Val Acc: {val_acc*100:.2f}%) to {best_path} and {central_ckpt_dir}/best.pt")
+            else:
+                print(f"--> Saved new best checkpoint (Val Acc: {val_acc*100:.2f}%) to {best_path}")
 
     total_time = time.time() - start_time
     print(f"Training completed in {total_time:.1f}s. Best Val Acc: {best_val_acc*100:.2f}%.")

@@ -47,7 +47,7 @@ class AssociativeLinearAttention(nn.Module):
         self.out_proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def reset(self) -> None:
+    def reset(self, reset_stats: bool = True) -> None:
         """Stateless compatibility method."""
         pass
 
@@ -92,17 +92,6 @@ class AssociativeLinearAttention(nn.Module):
         out = self.out_proj(out)
         out = self.proj_drop(out)
         return out.reshape(T, B, N, D)
-
-    def count_attention_ops(self, T: int, B: int, N: int) -> dict:
-        """Calculate theoretical MACs and ACs for the attention aggregation."""
-        # K^T V: [d_h, N] x [N, d_h] -> d_h * N * d_h MACs per head
-        # Q (KV): [N, d_h] x [d_h, d_h] -> N * d_h * d_h MACs per head
-        macs_per_head = 2 * N * (self.head_dim ** 2)
-        total_macs = T * B * self.num_heads * macs_per_head
-        return {
-            "attention_macs": total_macs,
-            "complexity_order": f"O(T * B * H * N * d_h^2) = O({T * B * self.dim * self.head_dim} * N)",
-        }
 
     def count_operations(self, T: int, B: int, N: int) -> dict:
         """

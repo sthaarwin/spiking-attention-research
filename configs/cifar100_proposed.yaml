@@ -27,7 +27,4 @@ training:
   weight_decay: 0.01
   warmup_epochs: 5
   label_smoothing: 0.1
-  optimizer: "adamw"
-  scheduler: "cosine"
   seed: 42
-  deterministic: true
